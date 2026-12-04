@@ -83,6 +83,16 @@ describe("canonical CLI surface", () => {
     expect(workspaceCreate?.helpInformation()).toContain("--background");
   });
 
+  it("filters agent listings by status", () => {
+    const cli = createCli();
+    const ls = cli.commands.find((command) => command.name() === "ls");
+    const agent = cli.commands.find((command) => command.name() === "agent");
+    const agentLs = agent?.commands.find((command) => command.name() === "ls");
+
+    expect(ls?.helpInformation()).toContain("--status <status>");
+    expect(agentLs?.helpInformation()).toContain("--status <status>");
+  });
+
   it("offers thinking configuration when running, updating, and scheduling agents", () => {
     const cli = createCli();
     const run = cli.commands.find((command) => command.name() === "run");

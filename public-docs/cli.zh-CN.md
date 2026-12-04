@@ -274,6 +274,7 @@ paseo ls -a                 # Also include archived agents
 paseo ls -g                 # Non-archived agents across all workspaces
 paseo ls -a -g --json       # All agents, including archived, as JSON
 paseo ls --background       # Also include agents in background workspaces
+paseo ls --status running   # Only agents with this status (initializing, idle, running, error, closed)
 ```
 
 ## 流式输出 {#streaming-output}
