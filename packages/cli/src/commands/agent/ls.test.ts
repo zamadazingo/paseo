@@ -130,4 +130,18 @@ describe("runLsCommand", () => {
 
     expect(result.data.map((item) => item.name)).toEqual(["agent 3", "agent 2", "agent 1"]);
   });
+
+  it("keeps only agents with the requested status", async () => {
+    const closed = await listAgents(
+      { daemonTarget, all: true, global: true, status: "closed" },
+      async () => createPagingClient(),
+    );
+    const running = await listAgents(
+      { daemonTarget, all: true, global: true, status: "running" },
+      async () => createPagingClient(),
+    );
+
+    expect(closed.data).toHaveLength(3);
+    expect(running.data).toEqual([]);
+  });
 });

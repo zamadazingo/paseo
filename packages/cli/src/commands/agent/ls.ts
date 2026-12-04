@@ -1,4 +1,5 @@
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
+import { AGENT_LIFECYCLE_STATUSES } from "@getpaseo/protocol/agent-lifecycle";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { connectToDaemon } from "../../utils/client.js";
 import { fetchAllAgents } from "../../utils/agent-directory.js";
@@ -22,7 +23,10 @@ export function addLsOptions(cmd: Command): Command {
       collectMultiple,
       [],
     )
-    .option("--thinking <id>", "Filter by thinking option ID");
+    .option("--thinking <id>", "Filter by thinking option ID")
+    .addOption(
+      new Option("--status <status>", "Filter by agent status").choices(AGENT_LIFECYCLE_STATUSES),
+    );
 }
 
 /** Agent list item for display */
