@@ -1,0 +1,21 @@
+unset __HX_KEEPALIVE
+if rm -rf -- /tmp/.hx-launch && mkdir -m 0755 -- /tmp/.hx-launch && mkfifo -m 0600 -- /tmp/.hx-launch/requests; then launch=1; else rm -rf -- /tmp/.hx-launch; launch=; fi
+mkdir -p -- /tmp/.hoplite && printf '%s\n' 5fa100d3-bfd4-4c1e-b8e3-3f54445b9e9a > /tmp/.hoplite/provider-ready || exit 1
+if [ -n "$launch" ]; then
+while :; do while IFS= read -r req <&4; do
+case $req in ''|*[!A-Za-z0-9._/-]*|*..*) continue;; /*) ;; *) continue;; esac
+[ -f "$req" ] || continue
+(umask 022; exec setsid /bin/sh "$req") </dev/null >/dev/null 2>&1 4<&- &
+done; done 4<>/tmp/.hx-launch/requests
+fi
+dir=$TMPDIR; [ -n "$dir" ] || dir=/tmp
+fifo="$dir/.hx-keepalive.$$"
+if rm -f -- "$fifo" && mkfifo -m 600 -- "$fifo"; then
+{ rm -f -- "$fifo"; while read -r _ <&3; do :; done; } 3<>"$fifo"
+fi
+rm -f -- "$fifo"
+while :; do
+sleep 86400
+status=$?
+if [ "$status" -ne 0 ] && [ "$status" -lt 128 ]; then exec sleep infinity; fi
+done

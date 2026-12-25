@@ -1,0 +1,151 @@
+unset __HX_MEM_GUARD
+{ printf '%s\n' -900 > /proc/self/oom_score_adj; } 2>/dev/null || true
+d='/var/lib/hx-memguard'
+u='/sys/fs/cgroup/memory/memory.usage_in_bytes'
+[ -r "$u" ] || exit 0
+umask 077
+mkdir -p -- "$d" || exit 0
+exec 9>"$d/lock" || exit 0
+flock -n 9 || exit 0
+relieved=0 low=0
+while :; do
+  if [ -s "$d/notice" ] && { /bin/sh -c 'n=$1; if [ -e "$n" ] || [ -L "$n" ]; then exit 1; fi; t=$(mktemp "$n.XXXXXX") || exit 1; cat > "$t" && ln "$t" "$n"; s=$?; rm -f "$t"; exit "$s"' sh '/tmp/hoplite-memory-pressure-notice' < "$d/notice"; } 9>&- >/dev/null 2>&1; then : > "$d/notice"; fi
+  usage=0
+  { read -r usage < "$u"; } 2>/dev/null || usage=0
+  case "$usage" in ""|*[!0-9]*) usage=0 ;; esac
+  if [ "$usage" -lt 7731150848 ]; then
+    relieved=0
+    sleep 1 9>&-
+    continue
+  fi
+  if [ "$relieved" = 1 ]; then
+    if [ "$usage" -lt "$low" ]; then low="$usage"; fi
+    next=$((low + 106954752))
+    if [ "$next" -gt 8482979840 ]; then next=8482979840; fi
+    if [ "$usage" -lt "$next" ]; then
+      sleep 1 9>&-
+      continue
+    fi
+  fi
+  if [ "$usage" -ge 8161067008 ]; then
+    ( hoplite_relief="$(awk -v self="$$" -v max_trees=3 -v min_rss=10240 -v fraction=4 -v scope=0 -v known_limit=8388608 -v nonessential='^' -v container_comm='^(dockerd|containerd|containerd-shim.*|runc|conmon|crun|buildkitd)$' -v protected_comm='^(dockerd|containerd|containerd-shim.*|docker-proxy|runc|tini|dumb-init|sshd|systemd.*|modal.*|gvisor.*|runsc.*|hoplite-subreap.*)$' -v protected_command='docker_policy_proxy|hoplite-docker-policy-proxy|hoplite-preview-shim|hoplite-subreaper|\.hoplite/runtime/shell/[^ ]*/run\.sh|\.hoplite/services/[^ ]*/supervisor\.sh' 'function slurp(path,   line) { line = ""; if ((getline line < path) <= 0) line = ""; close(path); return line }
+function clean(text) { gsub(/[\t\r\n]/, " ", text); gsub(/[^ -~]/, " ", text); gsub(/  +/, " ", text); sub(/^ /, "", text); sub(/ $/, "", text); return substr(text, 1, 160) }
+BEGIN {
+  while (("ls /proc" | getline name) > 0) if (name ~ /^[0-9]+$/) ids[++count] = name
+  close("ls /proc")
+  for (i = 1; i <= count; i++) {
+    p = ids[i]
+    stat = slurp("/proc/" p "/stat"); if (stat == "") continue
+    open = index(stat, "("); close_at = 0
+    for (j = length(stat); j > open; j--) if (substr(stat, j, 1) == ")") { close_at = j; break }
+    if (!open || !close_at) continue
+    comm[p] = substr(stat, open + 1, close_at - open - 1)
+    split(substr(stat, close_at + 2), field, " ")
+    if (field[1] == "Z" || field[1] == "X") continue
+    live[p] = 1; parent[p] = field[2]
+    rss[p] = 0; path = "/proc/" p "/status"
+    while ((getline line < path) > 0) if (line ~ /^VmRSS:/) { split(line, part, " "); rss[p] = part[2] + 0 }
+    close(path)
+    adj[p] = slurp("/proc/" p "/oom_score_adj") + 0
+    command[p] = clean(slurp("/proc/" p "/cmdline"))
+    if (command[p] == "") command[p] = comm[p]
+  }
+  for (p = self; p in live && !(p in protect); p = parent[p]) protect[p] = 1
+  for (p in live) {
+    q = p; depth = 0; while (depth++ < 128 && (q in live)) { if (comm[q] ~ container_comm) { protect[p] = 1; break }; q = parent[q] }
+    if (scope) { inside = 0; q = parent[p]; depth = 0; while (depth++ < 128 && (q in live)) { if (q == scope) { inside = 1; break }; q = parent[q] }; if (!inside) protect[p] = 1 }
+    if (p == 1 || adj[p] < 0 || comm[p] ~ protected_comm || command[p] ~ protected_command) protect[p] = 1
+  }
+  for (p in live) {
+    if (p in protect) continue
+    r = p; depth = 0
+    while (depth++ < 128 && (parent[r] in live) && !(parent[r] in protect) && parent[r] != 1) r = parent[r]
+    root[p] = r; tree_rss[r] += rss[p]; members[r]++
+    if (!(r in top) || rss[p] > rss[top[r]]) top[r] = p
+    if ((comm[p] " " command[p]) ~ nonessential) killable[r] = 1
+  }
+  limit = known_limit + 0
+  if (!limit) { value = slurp("/sys/fs/cgroup/memory.max"); if (value ~ /^[0-9]+$/) limit = int(value / 1024) }
+  if (!limit) { value = slurp("/sys/fs/cgroup/memory/memory.limit_in_bytes"); if (value ~ /^[0-9]+$/ && value < 4611686018427387904) limit = int(value / 1024) }
+  if (!limit) { path = "/proc/meminfo"; while ((getline line < path) > 0) if (line ~ /^MemTotal:/) { split(line, part, " "); limit = part[2] + 0 }; close(path) }
+  target = limit / fraction; freed = 0; picked = 0
+  while (picked < max_trees && (target <= 0 || freed < target)) {
+    best = ""
+    for (r in killable) if (!(r in done) && tree_rss[r] >= min_rss && (best == "" || tree_rss[r] > tree_rss[best])) best = r
+    if (best == "") break
+    done[best] = 1; picked++; freed += tree_rss[best]
+    printf "tree\t%s\t%d\t%d\t%s\n", best, tree_rss[best], members[best], command[top[best]]
+    for (p in root) if (root[p] == best) printf "pid\t%s\n", p
+  }
+  printf "summary\t%d\t%d\n", freed, limit
+}' 2>/dev/null)"
+printf '%s\n' "$hoplite_relief" | while IFS='	' read -r hoplite_kind hoplite_pid hoplite_rest; do [ "$hoplite_kind" = pid ] && kill -KILL "$hoplite_pid" 2>/dev/null; done
+hoplite_oom_kills="$(awk '$1 == "oom_kill" { print $2; found = 1 } END { exit !found }' /sys/fs/cgroup/memory.events 2>/dev/null || awk '$1 == "oom_kill" { print $2; found = 1 } END { exit !found }' /proc/vmstat 2>/dev/null || echo 0)"
+hoplite_records="$(printf '%s\n' "$hoplite_relief" | grep -v '^pid' | sed "s/^summary\t.*/&\t$hoplite_oom_kills/")"
+printf '%s\n' "$hoplite_records"
+{ printf '%s\n' "$hoplite_records" | grep '^tree'; printf 'pressure\n'; } >> '/var/lib/hx-memguard/notice' 2>/dev/null || true
+exit 0 ) 9>&- >/dev/null 2>&1
+  else
+    ( hoplite_relief="$(awk -v self="$$" -v max_trees=3 -v min_rss=10240 -v fraction=4 -v scope=0 -v known_limit=8388608 -v nonessential='(^|[ /])(node|next-server|next|vite|webpack|storybook|turbo|npm|pnpm|yarn|bun|deno|nodemon|tsx|ts-node|esbuild|rollup|parcel|metro|expo|foreman|overmind|honcho|concurrently|chrome|chromium|chrome_crashpad_handler|headless_shell|firefox|playwright|puppeteer|jest|vitest|pytest|cypress|karma|mocha|java|gradle|uvicorn|gunicorn|puma|rails)([ .@:-]|$)' -v container_comm='^(dockerd|containerd|containerd-shim.*|runc|conmon|crun|buildkitd)$' -v protected_comm='^(dockerd|containerd|containerd-shim.*|docker-proxy|runc|tini|dumb-init|sshd|systemd.*|modal.*|gvisor.*|runsc.*|hoplite-subreap.*)$' -v protected_command='docker_policy_proxy|hoplite-docker-policy-proxy|hoplite-preview-shim|hoplite-subreaper|\.hoplite/runtime/shell/[^ ]*/run\.sh|\.hoplite/services/[^ ]*/supervisor\.sh' 'function slurp(path,   line) { line = ""; if ((getline line < path) <= 0) line = ""; close(path); return line }
+function clean(text) { gsub(/[\t\r\n]/, " ", text); gsub(/[^ -~]/, " ", text); gsub(/  +/, " ", text); sub(/^ /, "", text); sub(/ $/, "", text); return substr(text, 1, 160) }
+BEGIN {
+  while (("ls /proc" | getline name) > 0) if (name ~ /^[0-9]+$/) ids[++count] = name
+  close("ls /proc")
+  for (i = 1; i <= count; i++) {
+    p = ids[i]
+    stat = slurp("/proc/" p "/stat"); if (stat == "") continue
+    open = index(stat, "("); close_at = 0
+    for (j = length(stat); j > open; j--) if (substr(stat, j, 1) == ")") { close_at = j; break }
+    if (!open || !close_at) continue
+    comm[p] = substr(stat, open + 1, close_at - open - 1)
+    split(substr(stat, close_at + 2), field, " ")
+    if (field[1] == "Z" || field[1] == "X") continue
+    live[p] = 1; parent[p] = field[2]
+    rss[p] = 0; path = "/proc/" p "/status"
+    while ((getline line < path) > 0) if (line ~ /^VmRSS:/) { split(line, part, " "); rss[p] = part[2] + 0 }
+    close(path)
+    adj[p] = slurp("/proc/" p "/oom_score_adj") + 0
+    command[p] = clean(slurp("/proc/" p "/cmdline"))
+    if (command[p] == "") command[p] = comm[p]
+  }
+  for (p = self; p in live && !(p in protect); p = parent[p]) protect[p] = 1
+  for (p in live) {
+    q = p; depth = 0; while (depth++ < 128 && (q in live)) { if (comm[q] ~ container_comm) { protect[p] = 1; break }; q = parent[q] }
+    if (scope) { inside = 0; q = parent[p]; depth = 0; while (depth++ < 128 && (q in live)) { if (q == scope) { inside = 1; break }; q = parent[q] }; if (!inside) protect[p] = 1 }
+    if (p == 1 || adj[p] < 0 || comm[p] ~ protected_comm || command[p] ~ protected_command) protect[p] = 1
+  }
+  for (p in live) {
+    if (p in protect) continue
+    r = p; depth = 0
+    while (depth++ < 128 && (parent[r] in live) && !(parent[r] in protect) && parent[r] != 1) r = parent[r]
+    root[p] = r; tree_rss[r] += rss[p]; members[r]++
+    if (!(r in top) || rss[p] > rss[top[r]]) top[r] = p
+    if ((comm[p] " " command[p]) ~ nonessential) killable[r] = 1
+  }
+  limit = known_limit + 0
+  if (!limit) { value = slurp("/sys/fs/cgroup/memory.max"); if (value ~ /^[0-9]+$/) limit = int(value / 1024) }
+  if (!limit) { value = slurp("/sys/fs/cgroup/memory/memory.limit_in_bytes"); if (value ~ /^[0-9]+$/ && value < 4611686018427387904) limit = int(value / 1024) }
+  if (!limit) { path = "/proc/meminfo"; while ((getline line < path) > 0) if (line ~ /^MemTotal:/) { split(line, part, " "); limit = part[2] + 0 }; close(path) }
+  target = limit / fraction; freed = 0; picked = 0
+  while (picked < max_trees && (target <= 0 || freed < target)) {
+    best = ""
+    for (r in killable) if (!(r in done) && tree_rss[r] >= min_rss && (best == "" || tree_rss[r] > tree_rss[best])) best = r
+    if (best == "") break
+    done[best] = 1; picked++; freed += tree_rss[best]
+    printf "tree\t%s\t%d\t%d\t%s\n", best, tree_rss[best], members[best], command[top[best]]
+    for (p in root) if (root[p] == best) printf "pid\t%s\n", p
+  }
+  printf "summary\t%d\t%d\n", freed, limit
+}' 2>/dev/null)"
+printf '%s\n' "$hoplite_relief" | while IFS='	' read -r hoplite_kind hoplite_pid hoplite_rest; do [ "$hoplite_kind" = pid ] && kill -KILL "$hoplite_pid" 2>/dev/null; done
+hoplite_oom_kills="$(awk '$1 == "oom_kill" { print $2; found = 1 } END { exit !found }' /sys/fs/cgroup/memory.events 2>/dev/null || awk '$1 == "oom_kill" { print $2; found = 1 } END { exit !found }' /proc/vmstat 2>/dev/null || echo 0)"
+hoplite_records="$(printf '%s\n' "$hoplite_relief" | grep -v '^pid' | sed "s/^summary\t.*/&\t$hoplite_oom_kills/")"
+printf '%s\n' "$hoplite_records"
+{ printf '%s\n' "$hoplite_records" | grep '^tree'; printf 'pressure\n'; } >> '/var/lib/hx-memguard/notice' 2>/dev/null || true
+exit 0 ) 9>&- >/dev/null 2>&1
+  fi
+  relieved=1 low="$usage"
+  if [ "$(wc -c < "$d/notice" 2>/dev/null || echo 0)" -gt 65536 ]; then tail -n 64 "$d/notice" > "$d/notice.t" 2>/dev/null && mv -f "$d/notice.t" "$d/notice"; fi
+  if [ -s "$d/notice" ] && { /bin/sh -c 'n=$1; if [ -e "$n" ] || [ -L "$n" ]; then exit 1; fi; t=$(mktemp "$n.XXXXXX") || exit 1; cat > "$t" && ln "$t" "$n"; s=$?; rm -f "$t"; exit "$s"' sh '/tmp/hoplite-memory-pressure-notice' < "$d/notice"; } 9>&- >/dev/null 2>&1; then : > "$d/notice"; fi
+  sleep 3 9>&-
+done
